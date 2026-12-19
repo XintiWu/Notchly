@@ -26,7 +26,7 @@ final class ClaudeHookIntegrationManager: ObservableObject {
         {
           "hooks": {
             "PermissionRequest": [{
-              "hooks": [{ "type": "command", "command": "\(jsonPreviewCommand(approvalHookCommand))" }]
+              "hooks": [{ "type": "command", "command": "\(jsonPreviewCommand(permissionHookCommand))", "timeout": \(Self.permissionHookTimeout) }]
             }],
             "Notification": [{
               "matcher": "permission_prompt",
@@ -74,6 +74,15 @@ final class ClaudeHookIntegrationManager: ObservableObject {
         }
     }
 
+    /// Rewrites an earlier install so it picks up the current hook script and handlers.
+    func upgradeIfInstalledEarlier() {
+        guard fileManager.fileExists(atPath: hookScriptURL.path), !isHookInstalled() else {
+            refreshStatus()
+            return
+        }
+        install()
+    }
+
     private func installHookScript() throws {
         try fileManager.createDirectory(
             at: hookDirectoryURL,
@@ -97,7 +106,12 @@ final class ClaudeHookIntegrationManager: ObservableObject {
         var hooks = try hooksObject(from: config)
         hooks = try removingManagedHandlers(from: hooks)
 
-        try appendHandler(eventName: "PermissionRequest", command: approvalHookCommand, to: &hooks)
+        try appendHandler(
+            eventName: "PermissionRequest",
+            command: permissionHookCommand,
+            timeout: Self.permissionHookTimeout,
+            to: &hooks
+        )
         try appendHandler(
             eventName: "Notification",
             matcher: "permission_prompt",
@@ -183,6 +197,7 @@ final class ClaudeHookIntegrationManager: ObservableObject {
         eventName: String,
         matcher: String? = nil,
         command: String,
+        timeout: Int? = nil,
         to hooks: inout [String: Any]
     ) throws {
         var groups: [[String: Any]] = []
@@ -193,11 +208,15 @@ final class ClaudeHookIntegrationManager: ObservableObject {
             groups = parsedGroups
         }
 
+        var handler: [String: Any] = [
+            "type": "command",
+            "command": command
+        ]
+        if let timeout {
+            handler["timeout"] = timeout
+        }
         var group: [String: Any] = [
-            "hooks": [[
-                "type": "command",
-                "command": command
-            ]]
+            "hooks": [handler]
         ]
         if let matcher {
             group["matcher"] = matcher
@@ -216,7 +235,7 @@ final class ClaudeHookIntegrationManager: ObservableObject {
             return false
         }
 
-        return containsHandler(in: hooks, eventName: "PermissionRequest", command: approvalHookCommand) &&
+        return containsHandler(in: hooks, eventName: "PermissionRequest", command: permissionHookCommand) &&
             containsHandler(in: hooks, eventName: "Notification", matcher: "permission_prompt", command: approvalHookCommand) &&
             containsHandler(in: hooks, eventName: "Notification", matcher: "idle_prompt", command: waitingHookCommand) &&
             containsHandler(in: hooks, eventName: "Stop", command: completedHookCommand) &&
@@ -256,6 +275,15 @@ final class ClaudeHookIntegrationManager: ObservableObject {
         "\"\(hookScriptURL.path)\" failed"
     }
 
+    /// How long the hook waits for an answer from the island before the terminal prompt takes over.
+    static let permissionWaitSeconds = 120
+    /// Claude Code's own limit for the hook, a little longer than the wait.
+    static let permissionHookTimeout = permissionWaitSeconds + 30
+
+    private var permissionHookCommand: String {
+        "\"\(hookScriptURL.path)\" permission"
+    }
+
     private var approvalHookCommand: String {
         "\"\(hookScriptURL.path)\" approval"
     }
@@ -282,6 +310,39 @@ events_dir="$HOME/Library/Application Support/Notchly"
 events_file="$events_dir/agent-events.jsonl"
 
 mkdir -p "$events_dir"
+
+if [ "$event_type" = "permission" ]; then
+  approvals_dir="$events_dir/approvals"
+  ready_pid="$(cat "$approvals_dir/ready" 2>/dev/null || true)"
+  if [ -z "$ready_pid" ] || ! kill -0 "$ready_pid" 2>/dev/null; then
+    exit 0
+  fi
+
+  request_id="$$-$(date +%s)"
+  request="$approvals_dir/requests/$request_id.json"
+  response="$approvals_dir/responses/$request_id.json"
+  mkdir -p "$approvals_dir/requests" "$approvals_dir/responses"
+  trap 'rm -f "$request" "$request.tmp"' EXIT
+  trap 'exit 0' HUP INT TERM
+
+  cat > "$request.tmp"
+  mv "$request.tmp" "$request"
+
+  ticks=0
+  max_ticks=$((\(Self.permissionWaitSeconds) * 4))
+  while [ "$ticks" -lt "$max_ticks" ]; do
+    if [ -f "$response" ]; then
+      cat "$response"
+      rm -f "$response"
+      exit 0
+    fi
+    [ -f "$request" ] || exit 0
+    kill -0 "$ready_pid" 2>/dev/null || exit 0
+    sleep 0.25
+    ticks=$((ticks + 1))
+  done
+  exit 0
+fi
 
 case "$event_type" in
   completed|stop)

@@ -16,6 +16,8 @@ struct IslandLayout {
     let islandWidth: CGFloat
     let allowsCompactBaseWidth: Bool
     let idleWidthOverride: CGFloat?
+    /// A Claude Code permission request with answer buttons needs a taller preview.
+    var hasApprovalPrompt: Bool = false
 
     let spacing: CGFloat = 10
 
@@ -92,7 +94,7 @@ struct IslandLayout {
     }
 
     var agentPreviewSize: CGSize {
-        musicPreviewSize
+        hasApprovalPrompt ? CGSize(width: baseWidth, height: 150) : musicPreviewSize
     }
 
     var agentCollapsedSize: CGSize {

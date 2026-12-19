@@ -219,7 +219,7 @@ struct CodexSettingsView: View {
                     AgentHookIntegrationRow(
                         title: "Claude Code Alerts",
                         manager: claudeHookIntegrationManager,
-                        description: "Shows approval, waiting, completion, and failure alerts from Claude Code terminal sessions."
+                        description: "Shows waiting, completion, and failure alerts from Claude Code terminal sessions, and lets you allow or deny its permission requests from the island."
                     )
 
                     SettingsDivider()

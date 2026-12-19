@@ -47,7 +47,9 @@ extension ContentView {
                     if showsStandaloneAgentContent && (status == .agentPreview || isStandaloneAgentClosing) {
                         AgentActivityView(
                             event: event,
-                            size: layout.agentPreviewSize
+                            size: layout.agentPreviewSize,
+                            queuedApprovalCount: agentEventManager.pendingClaudeApprovalCount,
+                            onApprovalDecision: respondToClaudeApproval
                         )
                         .id(agentPresentationContentKey(for: event))
                         .offset(y: 10)
@@ -62,14 +64,23 @@ extension ContentView {
                 .frame(width: layout.agentPreviewSize.width + layout.cornerRadius * 2, height: layout.agentPreviewSize.height)
             }
             .overlay {
-                IslandClickCatcher {
-                    openAgentSourceApp(event)
+                // The approval prompt has its own buttons, so it must get the clicks itself.
+                if event?.approval == nil {
+                    IslandClickCatcher {
+                        openAgentSourceApp(event)
+                    }
                 }
             }
             .animation(animation, value: containerSize.width)
             .animation(animation, value: containerSize.height)
             .animation(animation, value: layout.cornerRadius)
         }
+    }
+}
+
+extension ContentView {
+    func respondToClaudeApproval(_ request: ClaudeApprovalRequest, _ decision: ClaudeApprovalDecision) {
+        agentEventManager.respond(to: request, with: decision)
     }
 }
 

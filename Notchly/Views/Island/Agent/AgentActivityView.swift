@@ -10,8 +10,25 @@ import SwiftUI
 struct AgentActivityView: View {
     let event: AgentEvent?
     let size: CGSize
+    var queuedApprovalCount: Int = 0
+    var onApprovalDecision: ((ClaudeApprovalRequest, ClaudeApprovalDecision) -> Void)?
 
     var body: some View {
+        if let approval = event?.approval, let onApprovalDecision {
+            ClaudeApprovalView(
+                request: approval,
+                queuedCount: queuedApprovalCount,
+                size: size,
+                onDecision: { decision in onApprovalDecision(approval, decision) }
+            ) {
+                sourceIcon
+            }
+        } else {
+            alertBody
+        }
+    }
+
+    private var alertBody: some View {
         Group {
             if event != nil {
                 VStack(spacing: 6) {

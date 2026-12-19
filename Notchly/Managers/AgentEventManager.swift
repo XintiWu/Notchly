@@ -31,6 +31,8 @@ struct AgentEvent: Identifiable, Equatable {
     let createdAt: Date
     var sessionID: String = ""
     var turnID: String = ""
+    /// Set when the island can answer this Claude Code permission request itself.
+    var approval: ClaudeApprovalRequest?
 
     var sourceLabel: String {
         switch source.lowercased() {
@@ -61,8 +63,11 @@ final class AgentEventManager: ObservableObject {
     @Published private(set) var currentEvent: AgentEvent?
     @Published private(set) var eventID = 0
     @Published private(set) var codexSessions = CodexSessions()
+    @Published private(set) var pendingClaudeApprovalCount = 0
 
     private let settingsManager: SettingsManager
+    let approvalBroker: ClaudeApprovalBroker
+    private var approvalCancellable: AnyCancellable?
     private let fileManager = FileManager.default
     private var fileEventSource: DispatchSourceFileSystemObject?
     private var fallbackWatchTask: Task<Void, Never>?
@@ -79,8 +84,56 @@ final class AgentEventManager: ObservableObject {
         Self.eventsFileURL
     }
 
-    init(settingsManager: SettingsManager) {
+    init(settingsManager: SettingsManager, approvalBroker: ClaudeApprovalBroker? = nil) {
         self.settingsManager = settingsManager
+        self.approvalBroker = approvalBroker ?? ClaudeApprovalBroker()
+    }
+
+    func respond(to request: ClaudeApprovalRequest, with decision: ClaudeApprovalDecision) {
+        approvalBroker.respond(to: request, with: decision)
+    }
+
+    /// The event for the oldest Claude Code request the island can answer.
+    private var claudeApprovalEvent: AgentEvent? {
+        guard let request = approvalBroker.requests.first else { return nil }
+        return AgentEvent(
+            id: UUID(),
+            source: "claude",
+            kind: .accessRequest,
+            title: "Allow \(request.toolName)?",
+            message: request.subject,
+            ttl: 30,
+            createdAt: request.receivedAt,
+            sessionID: request.sessionID,
+            turnID: request.id,
+            approval: request
+        )
+    }
+
+    /// What the island goes back to when an alert ends: an approval that still needs an answer.
+    private var waitingApprovalEvent: AgentEvent? {
+        codexSessions.pendingApproval ?? claudeApprovalEvent
+    }
+
+    private func handleApprovalRequestsChange(_ requests: [ClaudeApprovalRequest]) {
+        pendingClaudeApprovalCount = requests.count
+
+        if let shown = currentEvent?.approval {
+            guard shown.id != requests.first?.id else { return }
+            // The shown request was answered, timed out, or answered in the terminal.
+            clearTask?.cancel()
+            clearTask = nil
+            currentEvent = waitingApprovalEvent
+            eventID += 1
+            return
+        }
+
+        guard let event = claudeApprovalEvent else { return }
+        // A request waiting for an answer takes the island over from any passing alert.
+        if currentEvent?.kind == .accessRequest, currentEvent?.source.lowercased() != "claude" {
+            return
+        }
+        present(event)
     }
 
     func publish(
@@ -120,6 +173,16 @@ final class AgentEventManager: ObservableObject {
     func start() {
         guard fileEventSource == nil, fallbackWatchTask == nil else { return }
 
+        approvalBroker.start()
+        approvalCancellable = approvalBroker.$requests
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] requests in
+                MainActor.assumeIsolated {
+                    self?.handleApprovalRequestsChange(requests)
+                }
+            }
+
         do {
             try ensureEventsFile()
             compactEventsFileIfNeeded(force: true)
@@ -132,6 +195,8 @@ final class AgentEventManager: ObservableObject {
     }
 
     func stop() {
+        approvalCancellable = nil
+        approvalBroker.stop()
         stopFileWatcher()
         codexSessions = CodexSessions()
         fallbackWatchTask?.cancel()
@@ -307,6 +372,14 @@ final class AgentEventManager: ObservableObject {
             return
         }
 
+        // Claude Code's generic "needs approval" alert repeats a request the island already shows.
+        if event.approval == nil, currentEvent?.approval != nil,
+           event.source.lowercased() == "claude",
+           event.kind == .accessRequest || event.kind == .waiting {
+            debugLog("generic claude approval alert ignored while island shows the request")
+            return
+        }
+
         let eventKey = duplicateKey(for: event)
         let now = Date()
 
@@ -343,7 +416,7 @@ final class AgentEventManager: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self?.currentEvent?.id == event.id else { return }
-                self?.currentEvent = self?.codexSessions.pendingApproval
+                self?.currentEvent = self?.waitingApprovalEvent
                 self?.eventID += 1
                 self?.debugLog("cleared event source=\(event.source) kind=\(event.kind.rawValue)")
             }
@@ -357,9 +430,16 @@ final class AgentEventManager: ObservableObject {
             return
         }
 
+        // A clear from another Claude Code session must not hide a request that still waits.
+        if let approval = currentEvent?.approval,
+           approvalBroker.requests.contains(where: { $0.id == approval.id }) {
+            debugLog("clear ignored while approval is pending")
+            return
+        }
+
         clearTask?.cancel()
         clearTask = nil
-        currentEvent = codexSessions.pendingApproval
+        currentEvent = waitingApprovalEvent
         eventID += 1
         debugLog("cleared event source=\(source) by hook")
     }

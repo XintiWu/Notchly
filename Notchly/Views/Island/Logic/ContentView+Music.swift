@@ -33,7 +33,9 @@ extension ContentView {
                         if showsAgentActivity && showsAgentMusicContent {
                             AgentActivityView(
                                 event: agentEvent,
-                                size: layout.musicPreviewSize
+                                size: layout.agentPreviewSize,
+                                queuedApprovalCount: agentEventManager.pendingClaudeApprovalCount,
+                                onApprovalDecision: respondToClaudeApproval
                             )
                             .id(agentPresentationContentKey(for: agentEvent))
                             .offset(y: isAgentMusicClosing || agentMusicContentAppeared ? 10 : 4)
@@ -43,7 +45,7 @@ extension ContentView {
                             )
                         }
                     }
-                    .frame(width: layout.musicPreviewSize.width + layout.cornerRadius * 2, height: layout.musicPreviewSize.height)
+                    .frame(width: layout.agentPreviewSize.width + layout.cornerRadius * 2, height: layout.agentPreviewSize.height)
                 }
             } else {
                 IslandContainerView(
@@ -236,7 +238,7 @@ extension ContentView {
                     }
                 }
 
-                if hasPendingAgentEvent {
+                if hasPendingAgentEvent && agentEvent?.approval == nil {
                     IslandClickCatcher {
                         openAgentSourceApp(agentEvent)
                     }

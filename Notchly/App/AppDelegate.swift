@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menuController.install()
         environment.agentEventManager.start()
+        environment.claudeHookIntegrationManager.upgradeIfInstalledEarlier()
         environment.musicManager.start()
         environment.networkStatusManager.start()
         overlayController.show()
